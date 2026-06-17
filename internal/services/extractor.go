@@ -7,10 +7,11 @@ import (
 	"github.com/ledongthuc/pdf"
 )
 
-func Extractor(filePath string) {
+func Extractor(filePath string) (string, error) {
 	pdf, reader, err := pdf.Open(filePath)
 	if err != nil {
 		logger.ErrorLog.Println(err)
+		return "", err
 	}
 
 	var buf bytes.Buffer
@@ -20,7 +21,9 @@ func Extractor(filePath string) {
 	}
 	buf.ReadFrom(b)
 	content := buf.String()
-	logger.InfoLog.Printf("Extracted text:\n", content)
+	logger.InfoLog.Printf("Extracted text:\n%s", content)
 
 	defer pdf.Close()
+	
+	return content, nil
 }
