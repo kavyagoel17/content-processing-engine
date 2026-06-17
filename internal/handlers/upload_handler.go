@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -16,14 +17,14 @@ import (
 )
 
 type FileMetadata struct {
-	UUID 		string `json:"uuid"`
+	UUID        string `json:"uuid"`
 	Filename    string `json:"filename"`
 	Size        int64  `json:"size"`
 	ContentType string `json:"content_type"`
 }
 
 func UploadFile(w http.ResponseWriter, r *http.Request) {
-	now :=time.Now()
+	now := time.Now()
 	logger.InfoLog.Printf("Uploading File")
 	file, handler, err := r.FormFile("myFile")
 	if err != nil {
@@ -38,17 +39,17 @@ func UploadFile(w http.ResponseWriter, r *http.Request) {
 
 	jobID := uuid.NewString()
 	jobtracker.Instance.SetJob(&jobtracker.Job{
-		JobID: jobID,
-		Status: "processing",
-		FileName: handler.Filename,
-		FileSize: handler.Size,
-		UploadTime: &now,
-		Error: "",
+		JobID:       jobID,
+		Status:      "processing",
+		FileName:    handler.Filename,
+		FileSize:    handler.Size,
+		UploadTime:  &now,
+		Error:       "",
 		CompletedAt: nil,
 	})
 
 	metadata := FileMetadata{
-		UUID: 		 jobID,
+		UUID:        jobID,
 		Filename:    handler.Filename,
 		Size:        handler.Size,
 		ContentType: handler.Header.Get("Content-Type"),
@@ -57,11 +58,11 @@ func UploadFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(metadata)
-	
+
 	dst, filePath, err := CreateFile(handler.Filename)
 	if err != nil {
 		http.Error(w, "Error saving the file", http.StatusInternalServerError)
-		jobtracker.Instance.UpdateStatus(jobID,"failed",err.Error())
+		jobtracker.Instance.UpdateStatus(jobID, "failed", err.Error())
 		return
 	}
 
@@ -70,24 +71,47 @@ func UploadFile(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := dst.ReadFrom(file); err != nil {
 		http.Error(w, "Error saving the file", http.StatusInternalServerError)
-		jobtracker.Instance.UpdateStatus(jobID,"failed",err.Error())
+		jobtracker.Instance.UpdateStatus(jobID, "failed", err.Error())
 	}
 
-	go func(){
-	logger.InfoLog.Printf("Processing file for job: %s", jobID)
+	go func() {
+		logger.InfoLog.Printf("Processing file for job: %s", jobID)
 
-	content, err := services.Extractor(filePath)
-	if err != nil {
-		logger.ErrorLog.Printf("Extraction failed for job %s: %v", jobID, err)
-		jobtracker.Instance.UpdateStatus(jobID,"failed",err.Error())
-		return
-	}
-	services.loadDocument(content, metadata)
-	jobtracker.Instance.UpdateStatus(jobID, "completed", "")
+		content, err := services.Extractor(filePath)
+		if err != nil {
+			logger.ErrorLog.Printf("Extraction failed for job %s: %v", jobID, err)
+			jobtracker.Instance.UpdateStatus(jobID, "failed", err.Error())
+			return
+		}
+		metadataMap := map[string]interface{}{
+			"uuid":         metadata.UUID,
+			"filename":     metadata.Filename,
+			"size":         metadata.Size,
+			"content_type": metadata.ContentType,
+		}
+		Document, err := services.LoadDocument(content, metadataMap)
+		if err != nil {
+			logger.ErrorLog.Printf("Loading document failed for job %s: %v", jobID, err)
+			jobtracker.Instance.UpdateStatus(jobID, "failed", err.Error())
+			return
+		}
+		chunks := services.Chunking(Document, 500, 50)
+		logger.InfoLog.Printf("Number of chunks generated: %d", len(chunks))
+		for i, chunk := range chunks {
+			logger.InfoLog.Printf("Chunk %d: %s", i+1, chunk.Content)
+		}
+
+		embeddings, err := services.GenerateEmbeddings(context.Background(), chunks)
+		if err != nil {
+			logger.ErrorLog.Printf("Embedding generation failed for job %s: %v", jobID, err)
+			jobtracker.Instance.UpdateStatus(jobID, "failed", err.Error())
+			return
+		}
+		logger.InfoLog.Printf("Embeddings generated for %d chunks", len(embeddings))
+		logger.InfoLog.Printf("Embeddings generated %s", embeddings)
+		jobtracker.Instance.UpdateStatus(jobID, "completed", "")
 	}()
 }
-
-
 
 func CreateFile(filename string) (*os.File, string, error) {
 	if _, err := os.Stat("uploads"); os.IsNotExist(err) {

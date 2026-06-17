@@ -1,43 +1,79 @@
 package services
 
 import (
-	"bytes"
-
-	"github.com/kavya/content-engine/internal/logger"
-	"github.com/kavya/content-engine/handlers"
-	"github.com/ledongthuc/pdf"
+	"strings"
+	"unicode"
 )
 
-type Document struct{
-	Content string
-	Metadata  map[string]interface{}
+type Document struct {
+	Content  string
+	Metadata map[string]interface{}
 }
 
-func loadDocument(content string, MetaData *handlers.MetaData) (*Document, error) {
+func LoadDocument(content string, metaData map[string]interface{}) (*Document, error) {
 	return &Document{
-		Content: string(content),
-		Metadata: MetaData,
+		Content:  string(content),
+		Metadata: metaData,
 	}, nil
 }
 
+func Chunking(doc *Document, chunkSize int, overlap int) []*Document {
 
-func Chunking(filePath string) error{
-	pdf, reader, err := pdf.Open(filePath)
-	if err != nil {
-		logger.ErrorLog.Println(err)
-		return err
+	var chunks []*Document
+	content := doc.Content
+
+	// Split by sentences first for cleaner breaks
+	sentences := splitBySentence(content)
+
+	currentChunk := ""
+
+	for _, sentence := range sentences {
+		if len(currentChunk)+len(sentence) > chunkSize {
+			if currentChunk != "" {
+				chunks = append(chunks, &Document{
+					Content:  strings.TrimSpace(currentChunk),
+					Metadata: doc.Metadata,
+				})
+				// Create overlap by including some of the previous chunk
+				words := strings.Fields(currentChunk)
+				if len(words) > overlap {
+					currentChunk = strings.Join(words[len(words)-overlap:], " ") + " "
+				} else {
+					currentChunk = ""
+				}
+			}
+		}
+		currentChunk += sentence + " "
 	}
 
-	var buf bytes.Buffer
-	b, err := reader.GetPlainText()
-	if err != nil {
-		panic(err)
+	// Add any remaining content
+	if strings.TrimSpace(currentChunk) != "" {
+		chunks = append(chunks, &Document{
+			Content:  strings.TrimSpace(currentChunk),
+			Metadata: doc.Metadata,
+		})
 	}
-	buf.ReadFrom(b)
-	content := buf.String()
-	logger.InfoLog.Printf("Extracted text:\n", content)
 
-	defer pdf.Close()
-	
-	return nil
+	return chunks
+}
+
+func splitBySentence(text string) []string {
+	var sentences []string
+	var current strings.Builder
+
+	for i, char := range text {
+		current.WriteRune(char)
+
+		if (char == '.' || char == '!' || char == '?') && i+1 < len(text) {
+			if unicode.IsSpace(rune(text[i+1])) {
+				sentences = append(sentences, current.String())
+				current.Reset()
+			}
+		}
+	}
+
+	if current.Len() > 0 {
+		sentences = append(sentences, current.String())
+	}
+	return sentences
 }
